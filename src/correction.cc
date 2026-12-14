@@ -149,7 +149,7 @@ namespace {
   thread_local std::deque<std::vector<Variable::Type>> TransformScratch::slots_;
   thread_local std::size_t TransformScratch::depth_ = 0;
 
-  std::size_t find_bin_idx(Variable::Type value_variant,
+  std::size_t find_bin_idx(const Variable::Type& value_variant,
                            const detail::EdgesType &bins_,
                            const detail::FlowBehavior &flow,
                            std::size_t variableIdx,
@@ -200,7 +200,15 @@ namespace {
       value = low + norm_value * (high - low);
     }
 
-    auto it = std::upper_bound(std::begin(bins), std::end(bins), value);
+    // branchless binary search, equivalent to std::upper_bound
+    auto it = std::begin(bins);
+    auto len = bins.size();
+    while ( len > 1 ) {
+      const auto half = len / 2;
+      it = (value < it[half]) ? it : it + half;
+      len -= half;
+    }
+    if ( len == 1 && !(value < *it) ) ++it;
     if ( it == std::begin(bins) ) { // underflow
       if ( flow == detail::FlowBehavior::value ) {
         return bins.size() - 1; // the default value is stored at the end of the content array, after the last bin
@@ -671,6 +679,10 @@ double Correction::evaluate(const std::vector<Variable::Type>& values) const {
   for (size_t i=0; i < inputs_.size(); ++i) {
     inputs_[i].validate(values[i]);
   }
+  return evaluate_unchecked(values);
+}
+
+double Correction::evaluate_unchecked(const std::vector<Variable::Type>& values) const {
   return std::visit(node_evaluate{values}, data_);
 }
 
@@ -728,11 +740,6 @@ size_t CompoundCorrection::input_index(const std::string_view name) const {
 }
 
 double CompoundCorrection::evaluate(const std::vector<Variable::Type>& values) const {
-  // Per-thread scratch storage. This call site is not re-entrant so we
-  // can use a simpler implementation than for TransformScratch
-  static thread_local std::vector<Variable::Type> ivalues;
-  static thread_local std::vector<Variable::Type> cvalues;
-
   if ( values.size() != inputs_.size() ) {
     throw std::invalid_argument("Incorrect number of inputs (got " + std::to_string(values.size())
           + ", expected " + std::to_string(inputs_.size()) + ")");
@@ -740,6 +747,15 @@ double CompoundCorrection::evaluate(const std::vector<Variable::Type>& values) c
   for (size_t i=0; i < inputs_.size(); ++i) {
     inputs_[i].validate(values[i]);
   }
+  return evaluate_unchecked(values);
+}
+
+double CompoundCorrection::evaluate_unchecked(const std::vector<Variable::Type>& values) const {
+  // Per-thread scratch storage. This call site is not re-entrant so we
+  // can use a simpler implementation than for TransformScratch
+  static thread_local std::vector<Variable::Type> ivalues;
+  static thread_local std::vector<Variable::Type> cvalues;
+
   ivalues = values;
   cvalues.reserve(values.size());
 
